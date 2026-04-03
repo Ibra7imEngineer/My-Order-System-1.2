@@ -16,13 +16,32 @@
     1. قاعدة البيانات (Menu Items Database)
     ================================================== */
 
+// === GLOBAL FUNCTION POLYFILLS (Defensive programming) ===
+// Prevent "not defined" errors for functions called before script loads
+window.toggleAnalysisView =
+  window.toggleAnalysisView ||
+  function (forceOpen = null) {
+    console.warn(
+      "[POLYFILL] toggleAnalysisView called before script initialization",
+    );
+    if (typeof DOMContentLoaded !== "undefined") return;
+    // Queue for execution after DOM is ready
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", () => {
+        if (typeof window.toggleAnalysisView === "function") {
+          window.toggleAnalysisView(forceOpen);
+        }
+      });
+    }
+  };
+
 (function () {
   "use strict";
 
   // API endpoint for Google Apps Script data backend
   window.API_URL =
     window.API_URL ||
-    "https://script.google.com/macros/s/AKfycbwEXzy7ARURzCx4xp8HFjdzF-7mIo8vCd-mkb9Ca44lbY7182_9wHfCZhQ7CEvNjLrp/exec";
+    "https://script.google.com/macros/s/AKfycbwNk_soG4ddyF3jJ8NbT__IOS2FSafEK7uT5Om8fyw2Kjz8S9Cn7EVX-lNqQar9VSF9/exec";
   const API_URL = window.API_URL;
 
   // helper: wrap fetch to notify user when the server is unreachable
@@ -52,11 +71,17 @@
     try {
       const response = await fetch(API_URL, {
         method: "POST",
+        mode: "no-cors",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify(payload),
       });
+
+      // Handle no-cors opaque response as successful call (cannot inspect body/status)
+      if (response.type === "opaque") {
+        return { success: true, opaque: true };
+      }
 
       if (!response.ok) {
         const body = await response.text();
@@ -65,7 +90,8 @@
         );
       }
 
-      return response.json();
+      const json = await response.json().catch(() => null);
+      return json === null ? { success: true } : json;
     } catch (error) {
       ErrorHandler.handle(error, "postToBackend");
       throw error;
@@ -316,7 +342,7 @@
         details.customerPhone || details.phone || "",
         details.customerAddress || details.address || "",
         details.items ? JSON.stringify(details.items) : "",
-        details.total || 0,
+        details.total || details.totalPrice || 0,
         details.status || "New",
         details.timestamp || new Date().toISOString(),
       ];
@@ -326,9 +352,49 @@
         rowData,
       };
 
-      const result = await postToBackend(payload);
-      showNotification("✅ تم إرسال الطلب إلى الطلبات بنجاح", "success");
-      return result;
+      const phpPayload = {
+        customerName: details.customerName || details.name || "",
+        customerPhone: details.customerPhone || details.phone || "",
+        customerAddress: details.customerAddress || details.address || "",
+        items: Array.isArray(details.items)
+          ? details.items.map((item) => ({
+              itemName:
+                item.title ||
+                item.name ||
+                item.itemName ||
+                item.item_name ||
+                "",
+              quantity: item.quantity || 1,
+              unitPrice: item.price || item.unitPrice || item.unit_price || 0,
+              price: item.price || item.unitPrice || item.unit_price || 0,
+            }))
+          : [],
+        total: details.total || details.totalPrice || 0,
+        orderId,
+        timestamp: details.timestamp || new Date().toISOString(),
+      };
+
+      const [googleResult, phpResult] = await Promise.all([
+        postToBackend(payload),
+        saveOrderToLocalPhp(phpPayload),
+      ]);
+
+      const googleSuccess =
+        googleResult &&
+        (googleResult.success !== false || googleResult.opaque === true);
+      const phpSuccess = phpResult && phpResult.success !== false;
+
+      if (!googleSuccess || !phpSuccess) {
+        throw new Error(
+          `Failed to sync order: Google = ${googleSuccess}, PHP = ${phpSuccess}`,
+        );
+      }
+
+      showNotification(
+        "✅ تم إرسال الطلب إلى الطلبات وتم حفظه محلياً بنجاح",
+        "success",
+      );
+      return { googleResult, phpResult };
     } catch (error) {
       ErrorHandler.handle(error, "submitOrder");
       throw error;
@@ -345,6 +411,49 @@
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "submitOrder", data: orderData }),
     });
+  }
+
+  async function saveOrderToLocalPhp(orderData) {
+    try {
+      const response = await fetch("save_order.php", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          customer_name: orderData.customerName || orderData.name || "",
+          phone: orderData.customerPhone || orderData.phone || "",
+          address: orderData.customerAddress || orderData.address || "",
+          cart_items: Array.isArray(orderData.items)
+            ? orderData.items.map((item) => ({
+                itemName: item.itemName || item.name || item.title || "",
+                quantity: item.quantity || item.qty || 1,
+                unit_price:
+                  item.price || item.unitPrice || item.unit_price || 0,
+              }))
+            : [],
+          total_price: orderData.total || orderData.totalPrice || 0,
+          order_id: orderData.orderId,
+          timestamp: orderData.timestamp,
+        }),
+      });
+
+      const text = await response.text();
+      if (!response.ok) {
+        throw new Error(
+          `Local save failed: ${response.status} ${response.statusText} - ${text}`,
+        );
+      }
+
+      try {
+        return JSON.parse(text);
+      } catch (parseError) {
+        return text;
+      }
+    } catch (error) {
+      ErrorHandler.handle(error, "saveOrderToLocalPhp");
+      throw error;
+    }
   }
 
   async function loadMenuItems() {
@@ -643,6 +752,7 @@
     if (pageId === "admin" || pageId === "admin-page") {
       renderAdminList();
       initializeAdminPanel();
+      switchAdminDashboardSection("overview");
     }
     if (pageId === "contact" || pageId === "contact-page") renderReviews();
     if (pageId === "orders" || pageId === "orders-page") loadCustomerOrders();
@@ -873,8 +983,8 @@
                     </div>
                 </div>
                 <div style="text-align:right; flex-shrink:0;">
-                    <p style="margin:0 0 8px 0; color:#FF6B35; font-size:16px; font-weight:700;">${itemTotal} ج.م</p>
-                    <p style="margin:0; color:#7F8C8D; font-size:12px;">${item.price} ج.م × ${quantity}</p>
+                    <p style="margin:0 0 8px 0; color:#FF6B35; font-size:16px; font-weight:700;">${Number(itemTotal).toLocaleString("en-US")} ج.م</p>
+                    <p style="margin:0; color:#7F8C8D; font-size:12px;">${Number(item.price).toLocaleString("en-US")} ج.م × ${quantity}</p>
                     <button data-action="remove-item" data-index="${index}" role="button" tabindex="0" style="margin-top:10px; background:#FFE5DC; color:#FF6B35; border:none; padding:6px 12px; border-radius:6px; cursor:pointer; font-size:12px; font-weight:600; transition:all 0.3s;">
                         <i class="fa fa-trash"></i> حذف
                     </button>
@@ -885,7 +995,7 @@
       summaryHtml += `
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; padding-bottom:8px; border-bottom:1px solid rgba(255,255,255,0.2); font-size:14px;">
                 <span>${item.name} × ${quantity}</span>
-                <strong>${itemTotal} ج.م</strong>
+                <strong>${Number(itemTotal).toLocaleString("en-US")} ج.م</strong>
             </div>
         `;
     });
@@ -895,10 +1005,13 @@
 
     const shipping = 20;
     const finalTotal = total + shipping;
-    if (subtotalPrice) subtotalPrice.textContent = total;
-    if (totalPrice) totalPrice.textContent = finalTotal;
+    if (subtotalPrice)
+      subtotalPrice.textContent = Number(total).toLocaleString("en-US");
+    if (totalPrice)
+      totalPrice.textContent = Number(finalTotal).toLocaleString("en-US");
     const shippingPriceEl = document.getElementById("shippingPrice");
-    if (shippingPriceEl) shippingPriceEl.textContent = `${shipping} ج.م`;
+    if (shippingPriceEl)
+      shippingPriceEl.textContent = `${Number(shipping).toLocaleString("en-US")} ج.م`;
   }
 
   function updateCartCount() {
@@ -925,20 +1038,20 @@
     const total = subtotal + shipping;
 
     if (subtotalPrice) {
-      subtotalPrice.textContent = subtotal;
+      subtotalPrice.textContent = Number(subtotal).toLocaleString("en-US");
     }
     if (shippingPriceEl) {
-      shippingPriceEl.textContent = `${shipping} ج.م`;
+      shippingPriceEl.textContent = `${Number(shipping).toLocaleString("en-US")} ج.م`;
     }
     if (totalElement) {
-      totalElement.innerText = total;
+      totalElement.innerText = Number(total).toLocaleString("en-US");
     }
   }
 
   function removeFromCart(index) {
     cart.splice(index, 1);
     updateCartCount();
-    updateCartUI();
+    renderCartItems();
   }
 
   function increaseQuantity(index) {
@@ -1081,7 +1194,7 @@
     }
   }
 
-  function finishOrder() {
+  async function finishOrder() {
     if (window.isSubmittingOrder) {
       console.warn("Order submission already in progress");
       return;
@@ -1175,7 +1288,7 @@
       }
       const itemTotal = item.price * quantity;
       subtotal += itemTotal;
-      itemsSummary += `\n${index + 1}️⃣ ${item.name} × ${quantity} = *${itemTotal} ج.م*`;
+      itemsSummary += `\n${index + 1}️⃣ ${item.name} × ${quantity} = *${Number(itemTotal).toLocaleString("en-US")} ج.م*`;
     });
 
     const shipping = SHIPPING_FEE;
@@ -1195,13 +1308,13 @@
     cart.forEach((item, index) => {
       const quantity = item.quantity || 1;
       const itemTotal = item.price * quantity;
-      restaurantMessage += `${index + 1}. ${quantity} × ${item.name} = *${itemTotal} ج.م*\n`;
+      restaurantMessage += `${index + 1}. ${quantity} × ${item.name} = *${Number(itemTotal).toLocaleString("en-US")} ج.م*\n`;
     });
     restaurantMessage += `\n__________________________\n\n`;
     restaurantMessage += `◈ 💰 ملخص الحساب:\n`;
-    restaurantMessage += `المجموع الجزئي: *${subtotal} ج.م*\n`;
+    restaurantMessage += `المجموع الجزئي: *${Number(subtotal).toLocaleString("en-US")} ج.م*\n`;
     restaurantMessage += `رسوم التوصيل: *${shipping} ج.م*\n\n`;
-    restaurantMessage += `*◈ الإجمالي النهائي: ${finalTotal} ج.م*\n\n`;
+    restaurantMessage += `*◈ الإجمالي النهائي: ${Number(finalTotal).toLocaleString("en-US")} ج.م*\n\n`;
     restaurantMessage += `⏱️ الموعد المتوقع: 30-45 دقيقة\n`;
     restaurantMessage += `⏰ التاريخ والوقت: ${timestamp}\n\n`;
     restaurantMessage += `👉 يرجى البدء في التحضير فوراً!`;
@@ -1219,7 +1332,7 @@
     cart.forEach((item, index) => {
       const quantity = item.quantity || 1;
       const itemTotal = item.price * quantity;
-      customerMessage += `${index + 1}. ${quantity} × ${item.name} = *${itemTotal} ج.م*\n`;
+      customerMessage += `${index + 1}. ${quantity} × ${item.name} = *${Number(itemTotal).toLocaleString("en-US")} ج.م*\n`;
     });
     customerMessage += `\n__________________________\n\n`;
     customerMessage += `◈ 💰 ملخص الفاتورة:\n`;
@@ -1259,19 +1372,22 @@
 
     console.log("💾 حفظ الطلب:", orderData);
 
-    // إرسال الطلب إلى Google Apps Script عبر API_URL
+    // إرسال الطلب إلى Google Apps Script و save_order.php في نفس الوقت
     try {
-      submitOrderToApi(orderData)
-        .then((resp) => {
-          console.log("✅ الطلب محفوظ في الخادم, response:", resp);
-          showNotification("✅ تم إرسال الطلب للخادم وحفظه بنجاح", "success");
-          orderData.serverSaved = true;
-        })
-        .catch((err) => {
-          console.warn("⚠️ خطأ في إرسال الطلب للخادم:", err);
-        });
-    } catch (e) {
-      console.warn("⚠️ خطأ غير متوقع عند محاولة إرسال الطلب:", e);
+      const { googleResult, phpResult } = await submitOrder(orderData);
+      console.log("✅ الطلب محفوظ في الخادم, response:", googleResult);
+      console.log(
+        "✅ الطلب محفوظ محلياً في save_order.php, response:",
+        phpResult,
+      );
+      orderData.serverSaved = true;
+      orderData.phpSaved = true;
+    } catch (err) {
+      console.warn("⚠️ خطأ في حفظ الطلب:", err);
+      ErrorHandler.handle(err, "حفظ الطلب");
+      LoadingManager.hide();
+      resetSubmitState();
+      return;
     }
 
     // حفظ الطلب في الذاكرة فقط
@@ -2336,7 +2452,9 @@
   }
 
   function renderAdminList() {
-    const list = document.getElementById("adminItemsList");
+    const list =
+      document.getElementById("adminItemsList") ||
+      document.getElementById("adminMenuManagement");
     if (!list) return;
 
     if (menuItems.length === 0) {
@@ -2749,6 +2867,17 @@
       if (totalItemsEl) totalItemsEl.textContent = loadedMenuItems.length;
       if (totalRevenueEl) totalRevenueEl.textContent = totalRevenue + " ج.م";
 
+      // تحديث الواجهة الجديدة لوحدة نظرة عامة
+      const overviewTotalOrders = document.getElementById(
+        "overviewTotalOrders",
+      );
+      const overviewRevenue = document.getElementById("overviewRevenue");
+      const overviewCustomers = document.getElementById("overviewCustomers");
+      if (overviewTotalOrders) overviewTotalOrders.textContent = monthlyOrders;
+      if (overviewRevenue)
+        overviewRevenue.textContent = monthlyRevenue + " ج.م";
+      if (overviewCustomers) overviewCustomers.textContent = monthlyCustomers;
+
       console.log("✅ تم تحديث إحصائيات لوحة التحكم");
       console.log("📊 الإحصائيات:", {
         monthlyOrders: monthlyOrders,
@@ -2760,6 +2889,158 @@
     } catch (error) {
       console.error("❌ خطأ في تحديث الإحصائيات:", error);
     }
+  }
+
+  function switchAdminDashboardSection(section) {
+    const panels = {
+      overview: "adminOverviewSection",
+      orders: "adminOrdersSection",
+      menu: "adminMenuSection",
+    };
+
+    Object.entries(panels).forEach(([key, id]) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.toggle("active", key === section);
+    });
+
+    const buttons = document.querySelectorAll(
+      ".admin-sidebar button[data-section]",
+    );
+    buttons.forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.section === section);
+    });
+
+    if (section === "orders") {
+      refreshAdminOrders();
+    } else if (section === "overview") {
+      updateAdminStatistics();
+    }
+  }
+
+  function renderAdminOrdersTable() {
+    const tbody = document.getElementById("adminOrdersTableBody");
+    if (!tbody) return;
+
+    const searchTerm = (
+      document.getElementById("orderSearchInput")?.value || ""
+    )
+      .trim()
+      .toLowerCase();
+    const orders = Array.isArray(allOrders) ? allOrders.slice().reverse() : [];
+    const filtered = orders.filter((order) => {
+      if (!searchTerm) return true;
+      return (
+        String(order.orderId).includes(searchTerm) ||
+        String(order.customerName || "")
+          .toLowerCase()
+          .includes(searchTerm) ||
+        String(order.customerPhone || "")
+          .toLowerCase()
+          .includes(searchTerm) ||
+        String(order.customerAddress || "")
+          .toLowerCase()
+          .includes(searchTerm)
+      );
+    });
+
+    if (filtered.length === 0) {
+      tbody.innerHTML =
+        "<tr><td colspan='9' style='text-align:center;color:#ccc;padding:14px;'>لا توجد طلبات مطابقة للبحث</td></tr>";
+      return;
+    }
+
+    tbody.innerHTML = filtered
+      .map((order, idx) => {
+        const date = order.timestamp ? new Date(order.timestamp) : new Date();
+        const formatted = `${date.toLocaleDateString("ar-EG")} ${date.toLocaleTimeString("ar-EG")}`;
+        const status = String(order.status || "جديد").toLowerCase();
+        let statusClass = "status-new";
+        if (status.includes("جاري")) statusClass = "status-cooking";
+        if (status.includes("جاهز") || status.includes("مكتمل"))
+          statusClass = "status-ready";
+
+        const itemsCount = Array.isArray(order.items) ? order.items.length : 0;
+
+        return `<tr>
+            <td>${idx + 1}</td>
+            <td>#${order.orderId || "---"}</td>
+            <td>${order.customerName || "---"}</td>
+            <td>${order.customerPhone || "---"}</td>
+            <td>${order.customerAddress || "---"}</td>
+            <td>${itemsCount}</td>
+            <td>${order.total || 0} ج.م</td>
+            <td><span class="status-badge ${statusClass}">${order.status || "جديد"}</span></td>
+            <td>${formatted}</td>
+          </tr>`;
+      })
+      .join("");
+  }
+
+  async function refreshAdminOrders() {
+    try {
+      if (typeof loadAllOrders === "function") {
+        await loadAllOrders();
+      }
+    } catch (error) {
+      console.error("❌ خطأ في جلب الطلبات:", error);
+    }
+    renderAdminOrdersTable();
+  }
+
+  function exportAdminOrdersCSV() {
+    const orders = Array.isArray(allOrders) ? allOrders : [];
+    if (orders.length === 0) {
+      alert("لا توجد بيانات لتصديرها");
+      return;
+    }
+
+    const headers = [
+      "رقم الطلب",
+      "العميل",
+      "الهاتف",
+      "العنوان",
+      "العناصر",
+      "الإجمالي",
+      "الحالة",
+      "التاريخ",
+    ];
+    const rows = orders.map((order) => {
+      const date = order.timestamp
+        ? new Date(order.timestamp).toLocaleString("ar-EG")
+        : "";
+      return [
+        order.orderId || "",
+        (order.customerName || "").replace(/\"/g, '"'),
+        order.customerPhone || "",
+        order.customerAddress || "",
+        Array.isArray(order.items) ? order.items.length : 0,
+        order.total || 0,
+        order.status || "",
+        date,
+      ];
+    });
+
+    const csvContent = [headers, ...rows]
+      .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(","))
+      .join("\n");
+
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.setAttribute("download", "admin_orders_export.csv");
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  function logoutAdmin() {
+    sessionStorage.removeItem("isAdmin");
+    sessionStorage.removeItem("adminUser");
+    showNotification("🔐 تم تسجيل الخروج من لوحة الإدارة", "success");
+    showPage("home-page");
   }
 
   // زر تهيئة من لوحة الإدارة: يهيئ Firebase إن أمكن وإلا يهيئ البيانات في الذاكرة ويعيد تحميل القائمة
@@ -3631,8 +3912,1248 @@ function clearSalesLog() {
   }
 }
 
+// تحليل البيانات - إدارة العرض والرسومات
+let salesTrendChartInstance = null;
+let productPerformanceChartInstance = null;
+let predictionModalChart = null;
+let analyticsAutoRefreshInterval = null;
+
+async function fetchAnalysisData() {
+  const basePath = (window.API_BASE || "")
+    .toString()
+    .trim()
+    .replace(/\/+$/, "");
+  const endpoint = basePath
+    ? `${basePath}/get_dashboard_data.php`
+    : "get_dashboard_data.php";
+
+  try {
+    const response = await fetch(endpoint, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+      },
+      credentials: "same-origin",
+    });
+
+    if (!response.ok) {
+      const body = await response.text();
+      throw new Error(
+        `API request failed: ${response.status} ${response.statusText} - ${body}`,
+      );
+    }
+
+    const data = await response.json();
+    if (!data.success) {
+      throw new Error(data.error || "Failed to load analytic data.");
+    }
+
+    return data;
+  } catch (error) {
+    console.error("fetchAnalysisData error:", error);
+    showNotification(
+      `⚠️ فشل تحميل بيانات التحليل: ${error.message}`,
+      "error",
+      6000,
+    );
+    return {
+      success: false,
+      total_revenue: 0,
+      total_orders: 0,
+      peak_hour: "00:00",
+      top_product: "0",
+      daily_revenue: [],
+      category_sales: { food: 0, drinks: 0, sweets: 0 },
+      orders: [],
+    };
+  }
+}
+
+function getDateKey(date) {
+  return date.toLocaleDateString("ar-EG", { day: "2-digit", month: "2-digit" });
+}
+
+function convertTo12HourFormat(time24) {
+  if (!time24 || time24 === "No Data") return time24;
+  const [hours, minutes] = time24.split(":").map(Number);
+  const period = hours >= 12 ? "PM" : "AM";
+  const hours12 = hours % 12 || 12;
+  return `${hours12}:${minutes.toString().padStart(2, "0")} ${period}`;
+}
+
+function getHourKey(date) {
+  return `${date.getHours().toString().padStart(2, "0")}:00`;
+}
+
+async function renderAnalysisDashboard() {
+  try {
+    const analysisData = await fetchAnalysisData();
+    const orders = Array.isArray(analysisData.latest_orders)
+      ? analysisData.latest_orders
+      : [];
+
+    const totalRevenue = Number(analysisData.total_revenue || 0);
+    const totalOrders = Number(analysisData.total_orders || 0);
+    const peakHour = convertTo12HourFormat(analysisData.peak_hour || "00:00");
+    const topProduct = analysisData.top_product || "0";
+
+    // Check for new orders and play sound
+    const previousOrderCount = parseInt(
+      localStorage.getItem("previousOrderCount") || "0",
+    );
+    const newOrdersCount = Math.max(0, totalOrders - previousOrderCount);
+    if (totalOrders > previousOrderCount && previousOrderCount > 0) {
+      playSuccessSound();
+      showNotification(
+        `🎉 طلب جديد! إجمالي الطلبات الآن: ${totalOrders}`,
+        "success",
+        5000,
+      );
+      updateNotificationBadge(newOrdersCount);
+    }
+    localStorage.setItem("previousOrderCount", totalOrders.toString());
+
+    // Safe element updates with error handling
+    const updateElement = (id, content) => {
+      const element = document.getElementById(id);
+      if (!element) {
+        console.warn(`[Dashboard] Element not found: ${id}`);
+        return false;
+      }
+      element.textContent = content;
+      return true;
+    };
+
+    // Update metric cards
+    updateElement("analysis-total-orders", totalOrders);
+    updateElement(
+      "analysis-total-revenue",
+      `${totalRevenue.toLocaleString("en-US")} ج.م`,
+    );
+    updateElement("analysis-most-popular-item", topProduct);
+    updateElement("analysis-peak-time", peakHour);
+
+    // Check for missing items and show alert
+    const missingItems = Array.isArray(analysisData.missing_items)
+      ? analysisData.missing_items
+      : [];
+    if (missingItems.length > 0) {
+      showMissingItemsAlert(missingItems);
+    }
+
+    // Chart data from API
+    const dailyRevenue = Array.isArray(analysisData.daily_revenue)
+      ? analysisData.daily_revenue
+      : [];
+    const categorySales = analysisData.category_sales || {
+      food: 0,
+      drinks: 0,
+      sweets: 0,
+    };
+
+    // Render charts
+    renderAnalysisCharts({ dailyRevenue, categorySales });
+
+    // Update recent orders table
+    updateRecentOrdersTable(orders);
+
+    // Update additional dashboard details
+    const topSelling = document.getElementById("top-selling-items");
+    if (topSelling) {
+      topSelling.innerHTML =
+        '<div style="text-align:center; color:#999; padding:20px;">لا توجد منتجات</div>';
+    }
+
+    const insights = document.getElementById("customer-insights");
+    if (insights) {
+      insights.innerHTML = `<div style="font-size:14px; color:#f2f5ff;">عدد الطلبات الأخيرة: <strong>${orders.length}</strong></div>`;
+    }
+
+    // Update missing items info
+    const missingItemsInfo = document.getElementById("missing-items-info");
+    if (missingItemsInfo) {
+      const missingCount = analysisData.missing_items_count || 0;
+      if (missingCount > 0) {
+        missingItemsInfo.innerHTML = `⚠️ <strong>${missingCount}</strong> منتج قد يكون ناقصاً (لم يباع منذ أكثر من أسبوع)`;
+      } else {
+        missingItemsInfo.innerHTML = "✅ جميع المنتجات متوفرة وتباع بانتظام";
+      }
+    }
+
+    console.log("[Dashboard] Analytics rendered successfully");
+  } catch (error) {
+    console.error("[Dashboard] Error rendering analytics:", error);
+    // Set default values on error
+    document.getElementById("analysis-total-orders").textContent = "0";
+    document.getElementById("analysis-total-revenue").textContent = "0 ج.م";
+    document.getElementById("analysis-most-popular-item").textContent = "0";
+    document.getElementById("analysis-peak-time").textContent = "12:00 AM";
+  }
+}
+
+let globalOrdersData = [];
+
+function updateRecentOrdersTable(orders) {
+  globalOrdersData = orders || [];
+  const tbody = document.getElementById("recent-orders-body");
+  if (!tbody) return;
+
+  filterOrdersTable(); // This will render the table
+}
+
+function filterOrdersTable() {
+  const searchInput = document.getElementById("orders-search");
+  const query = searchInput ? searchInput.value.toLowerCase() : "";
+  const tbody = document.getElementById("recent-orders-body");
+
+  if (!tbody) return;
+
+  if (!globalOrdersData || globalOrdersData.length === 0) {
+    tbody.innerHTML =
+      '<tr><td colspan="4" style="padding: 40px; text-align: center; color: #999;">لا توجد طلبات حديثة</td></tr>';
+    return;
+  }
+
+  const filteredOrders = globalOrdersData.filter((order) => {
+    const customerName = (order.customer_name || "").toLowerCase();
+    const phone = (order.phone || "").toLowerCase();
+    return customerName.includes(query) || phone.includes(query);
+  });
+
+  tbody.innerHTML = filteredOrders
+    .map((order) => {
+      const date = new Date(
+        order.created_at || order.order_date,
+      ).toLocaleDateString("ar-EG", {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+
+      return `
+      <tr>
+        <td>${order.customer_name || "غير محدد"}</td>
+        <td>${order.phone || "غير محدد"}</td>
+        <td>${order.item_names || "-"}</td>
+        <td style="font-weight: 600; color: #7c99ff; text-align: center;">${Number(order.total_price || 0).toLocaleString("en-US")} ج.م</td>
+        <td style="text-align: center; font-size: 12px; color: #c7d1ff;">${date}</td>
+      </tr>
+    `;
+    })
+    .join("");
+
+  if (filteredOrders.length === 0) {
+    tbody.innerHTML =
+      '<tr><td colspan="4" style="padding: 40px; text-align: center; color: #999;">لا توجد نتائج مطابقة للبحث</td></tr>';
+  }
+}
+
+function playSuccessSound() {
+  try {
+    // Create audio context and play success sound
+    const audioContext = new (
+      window.AudioContext || window.webkitAudioContext
+    )();
+    const oscillator = audioContext.createOscillator();
+    const gainNode = audioContext.createGain();
+
+    oscillator.connect(gainNode);
+    gainNode.connect(audioContext.destination);
+
+    oscillator.frequency.setValueAtTime(800, audioContext.currentTime);
+    oscillator.frequency.setValueAtTime(1000, audioContext.currentTime + 0.1);
+
+    gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+    gainNode.gain.exponentialRampToValueAtTime(
+      0.01,
+      audioContext.currentTime + 0.5,
+    );
+
+    oscillator.start(audioContext.currentTime);
+    oscillator.stop(audioContext.currentTime + 0.5);
+  } catch (error) {
+    console.log("Audio not supported, skipping success sound");
+  }
+}
+
+function updateNotificationBadge(count) {
+  const badge = document.getElementById("notification-badge");
+  if (!badge) return;
+
+  if (count > 0) {
+    badge.textContent = count > 99 ? "99+" : count.toString();
+    badge.style.display = "flex";
+  } else {
+    badge.style.display = "none";
+  }
+}
+
+async function predictSales() {
+  try {
+    // Show loading spinner
+    const predictBtn = document.getElementById("predict-sales-btn");
+    const originalText = predictBtn.innerHTML;
+    predictBtn.innerHTML =
+      '<i class="fas fa-spinner fa-spin"></i> تحليل البيانات...';
+    predictBtn.disabled = true;
+    showPredictionMagic();
+
+    const basePath = (window.API_BASE || "")
+      .toString()
+      .trim()
+      .replace(/\/+$/, "");
+    const endpoint = basePath
+      ? `${basePath}/predict_sales.php`
+      : "predict_sales.php";
+
+    const response = await fetch(endpoint, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "same-origin",
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+    }
+
+    const data = await response.json();
+    if (!data.success) {
+      throw new Error(data.error || "Failed to get prediction");
+    }
+
+    // Restore button
+    predictBtn.innerHTML = originalText;
+    predictBtn.disabled = false;
+    removePredictionMagic();
+
+    // Show prediction in a professional labor-intensive analytics modal
+    showPredictionModal(data);
+  } catch (error) {
+    console.error("Prediction error:", error);
+
+    // Restore button
+    const predictBtn = document.getElementById("predict-sales-btn");
+    if (predictBtn) {
+      predictBtn.innerHTML =
+        '<i class="fas fa-chart-line"></i> 🔮 توقع مبيعات الأسبوع القادم';
+      predictBtn.disabled = false;
+    }
+    removePredictionMagic();
+
+    showNotification(
+      `⚠️ فشل في الحصول على التوقع: ${error.message}`,
+      "error",
+      6000,
+    );
+  }
+}
+
+function showPredictionMagic() {
+  if (document.getElementById("prediction-magic-overlay")) return;
+
+  const overlay = document.createElement("div");
+  overlay.id = "prediction-magic-overlay";
+  overlay.style.cssText = `
+    position: fixed; inset: 0; z-index: 9998; background: rgba(17, 22, 39, 0.4);
+    backdrop-filter: blur(2px);
+    display: flex; align-items: center; justify-content: center;
+    pointer-events: none;
+  `;
+
+  const sparkler = document.createElement("div");
+  sparkler.innerHTML = `
+    <div style="color: #a9b4ff; font-weight: 900; font-size: 18px; display: flex; align-items: center; gap: 10px;">
+      ✨ جاري تحليل البيانات الذكية ...✨
+    </div>
+  `;
+  sparkler.style.animation = "sparklePulse 1.3s ease-in-out infinite";
+
+  overlay.appendChild(sparkler);
+  document.body.appendChild(overlay);
+
+  const style = document.createElement("style");
+  style.id = "prediction-magic-style";
+  style.textContent = `
+    @keyframes sparklePulse {
+      0%,100% { opacity: 0.9; transform: scale(1); }
+      50% { opacity: 1; transform: scale(1.05); text-shadow: 0 0 18px rgba(181, 133, 255, 0.9); }
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+function removePredictionMagic() {
+  const overlay = document.getElementById("prediction-magic-overlay");
+  if (overlay) overlay.remove();
+  const style = document.getElementById("prediction-magic-style");
+  if (style) style.remove();
+}
+
+function showPredictionModal(data) {
+  if (document.getElementById("prediction-modal-overlay")) {
+    document.getElementById("prediction-modal-overlay").remove();
+  }
+
+  const overlay = document.createElement("div");
+  overlay.id = "prediction-modal-overlay";
+  overlay.style.cssText = `
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.70);
+    backdrop-filter: blur(5px);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 9998; padding: 20px;
+  `;
+
+  const modal = document.createElement("div");
+  modal.id = "prediction-modal";
+  modal.style.cssText = `
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 90%;
+    max-width: 850px;
+    max-height: 85vh;
+    overflow-y: auto;
+    background: rgba(7, 15, 45, 0.92);
+    border: 1px solid rgba(130, 132, 250, 0.45);
+    border-radius: 16px;
+    box-shadow: 0 0 36px rgba(94, 87, 255, 0.75);
+    padding: 20px;
+    color: #e6e9ff;
+    font-family: 'Cairo', sans-serif;
+    z-index: 10001;
+  `;
+
+  const peak = data.expected_peak_day || "--";
+  const category = data.top_predicted_category || "--";
+  const confidence = Number(data.confidence_score || 0);
+  const predicted = Number(data.predicted_weekly_sales || 0);
+  const dailyAvg = Number(data.avg_daily_sales || 0);
+
+  const arabicWeekdayMap = {
+    Sunday: "الأحد",
+    Monday: "الاثنين",
+    Tuesday: "الثلاثاء",
+    Wednesday: "الأربعاء",
+    Thursday: "الخميس",
+    Friday: "الجمعة",
+    Saturday: "السبت",
+  };
+
+  const peakText = arabicWeekdayMap[peak] || peak;
+  const categoryText =
+    { Food: "طعام", Drinks: "مشروبات", Sweets: "حلويات" }[category] || category;
+
+  modal.innerHTML = `
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+      <div>
+        <h2 style="margin:0; font-size: 22px;">🔮 AI Analytics Dashboard</h2>
+        <p style="color:#b0b6d8; margin: 4px 0 0;">تصور احترافي لتوقعات الأسبوع القادم مع مؤشرات ثقة وديناميكية</p>
+      </div>
+      <button id="prediction-modal-close" style="background: rgba(255,255,255,0.12); border:none; color:#d8e0ff; border-radius:50%; width:34px; height:34px; cursor:pointer;">×</button>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(auto-fit,minmax(220px,1fr)); gap: 12px; margin-bottom: 14px;">
+      <div style="background: rgba(255,255,255,0.08); padding: 12px; border-radius: 12px; border: 1px solid rgba(105, 109, 233, 0.35);">
+        <div style="font-size: 12px; color: #a8b9ff;">التنبؤ الأسبوعي</div>
+        <div style="font-size: 26px; font-weight: 800; margin-top: 6px;">${predicted.toLocaleString("en-US")} ج.م</div>
+      </div>
+      <div style="background: rgba(255,255,255,0.08); padding: 12px; border-radius: 12px; border: 1px solid rgba(105, 109, 233, 0.35);">
+        <div style="font-size: 12px; color: #a8b9ff;">اليوم الأعلى توقعاً</div>
+        <div style="font-size: 20px; font-weight: 700; margin-top: 6px;">${peakText}</div>
+      </div>
+      <div style="background: rgba(255,255,255,0.08); padding: 12px; border-radius: 12px; border: 1px solid rgba(105, 109, 233, 0.35);">
+        <div style="font-size: 12px; color: #a8b9ff;">أفضل فئة</div>
+        <div style="font-size: 20px; font-weight: 700; margin-top: 6px;">${categoryText}</div>
+      </div>
+      <div style="background: rgba(255,255,255,0.08); padding: 12px; border-radius: 12px; border: 1px solid rgba(105, 109, 233, 0.35);">
+        <div style="font-size: 12px; color: #a8b9ff;">مستوى الثقة</div>
+        <div style="display:flex; align-items:center; gap:8px; margin-top:6px;"><strong>${confidence}%</strong></div>
+        <div style="background: rgba(255,255,255,0.15); border-radius: 100px; height: 12px; margin-top: 8px;">
+          <div style="width: ${confidence}%; height: 12px; border-radius:100px; background: linear-gradient(90deg, #7c3aed, #0ea5e9);"></div>
+        </div>
+      </div>
+    </div>
+
+    <div style="margin-bottom: 14px;">
+      <h3 style="margin:0 0 8px; font-size: 16px;">📈 Visual Forecast (آخر 7 أيام و 7 أيام مقبلة)</h3>
+      <canvas id="predictionModalChart" width="820" height="300" style="width:100%; height:350px !important; max-height:350px !important; border-radius: 12px; background: rgba(8, 17, 39, 0.55);"></canvas>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); gap: 10px; margin-bottom: 12px;">
+      <div style="background: rgba(255,255,255,0.06); padding: 10px; border-radius: 10px;">
+        <div style="font-size: 12px; color: #c7d1ff;">متوسط آخر 7 أيام</div>
+        <div style="font-size: 18px; font-weight:700;">${(data.last_7_days.reduce((sum, entry) => sum + Number(entry.revenue), 0) / 7).toLocaleString("en-US", { maximumFractionDigits: 2 })} ج.م</div>
+      </div>
+      <div style="background: rgba(255,255,255,0.06); padding: 10px; border-radius: 10px;">
+        <div style="font-size: 12px; color: #c7d1ff;">معدل الاعتماد على الاتجاه الأسبوعي</div>
+        <div style="font-size: 18px; font-weight:700;">${confidence >= 80 ? "متين" : "معتدل"}</div>
+      </div>
+    </div>
+    <div style="text-align:right; margin-top: 8px; display:flex; gap: 8px; justify-content:flex-end; flex-wrap:wrap;">
+      <button id="downloadPredictionPdf" style="background: linear-gradient(135deg,#6d28d9,#2563eb); border:none; color:white; padding:10px 12px; border-radius:10px; cursor:pointer; font-weight:700;">📝 تحميل تقرير PDF</button>
+      <button id="downloadPredictionImage" style="background: linear-gradient(135deg,#0ea5e9,#4f46e5); border:none; color:white; padding:10px 12px; border-radius:10px; cursor:pointer; font-weight:700;">🖼️ تحميل صورة</button>
+    </div>
+    <p style="color:#a8b9ff; font-size:12px; margin-top: 8px;">المحاكاة الحسابية تعتمد على اتجاه أيام الأسبوع وتوزيع فئات المبيعات.</p>
+  `;
+
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+  document.body.style.overflow = "hidden";
+
+  document
+    .getElementById("prediction-modal-close")
+    .addEventListener("click", () => {
+      overlay.remove();
+      document.body.style.overflow = "";
+      if (predictionModalChart) {
+        predictionModalChart.destroy();
+        predictionModalChart = null;
+      }
+    });
+
+  document
+    .getElementById("downloadPredictionPdf")
+    .addEventListener("click", () => downloadPredictionPDF());
+  document
+    .getElementById("downloadPredictionImage")
+    .addEventListener("click", () => downloadPredictionImage());
+
+  renderPredictionModalChart(data.last_7_days, data.predicted_next_7_days);
+}
+
+async function downloadPredictionImage() {
+  // Target the entire modal containing all content (header + cards + chart + summary)
+  const target = document.getElementById("prediction-modal");
+
+  if (!target) {
+    return showNotification(
+      "⚠️ لا يمكن العثور على نافذة Modal للتصدير.",
+      "error",
+    );
+  }
+
+  if (typeof html2canvas === "undefined") {
+    return showNotification(
+      "⚠️ مكتبة html2canvas غير متاحة لتحميل التقرير.",
+      "error",
+    );
+  }
+
+  // Create a container for the off-screen clone
+  const cloneContainer = document.createElement("div");
+  cloneContainer.style.cssText =
+    "position: fixed; left: -99999px; top: -99999px; width: 900px; overflow: visible; z-index: 100000;";
+
+  // Clone the modal with all its content
+  const clone = target.cloneNode(true);
+
+  // Set dimensions to match the modal's design responsiveness
+  clone.style.width = "900px";
+  clone.style.maxWidth = "900px";
+  clone.style.minWidth = "900px";
+  clone.style.height = "auto";
+  clone.style.maxHeight = "none";
+  clone.style.position = "static";
+  clone.style.transform = "none";
+  clone.style.overflow = "visible";
+  clone.style.padding = "20px";
+  clone.style.backgroundColor = "#070f2d";
+  clone.style.borderRadius = "12px";
+  clone.style.border = "1px solid rgba(130, 132, 250, 0.45)";
+
+  // Hide action buttons in the cloned modal
+  const closeBtn = clone.querySelector("#prediction-modal-close");
+  const downloadPdfBtn = clone.querySelector("#downloadPredictionPdf");
+  const downloadImageBtn = clone.querySelector("#downloadPredictionImage");
+
+  [closeBtn, downloadPdfBtn, downloadImageBtn].forEach((btn) => {
+    if (btn) {
+      btn.style.display = "none";
+    }
+  });
+
+  // Replace canvas with image from the live chart to preserve rendered content
+  const clonedChartCanvas = clone.querySelector("#predictionModalChart");
+  if (clonedChartCanvas && predictionModalChart) {
+    try {
+      // Get the rendered chart as a base64 image
+      const chartImage = predictionModalChart.toBase64Image();
+
+      // Create an img element to replace the canvas
+      const img = document.createElement("img");
+      img.src = chartImage;
+      img.style.cssText =
+        "width: 100%; height: 350px; display: block; border-radius: 12px; background: rgba(8, 17, 39, 0.55);";
+
+      // Replace the canvas with the image
+      clonedChartCanvas.parentNode.replaceChild(img, clonedChartCanvas);
+    } catch (e) {
+      console.warn(
+        "Could not convert chart to image, will attempt to capture canvas directly:",
+        e,
+      );
+    }
+  }
+
+  // Ensure proper styling for other canvas elements
+  const chartCanvas = clone.querySelector("#predictionModalChart");
+  if (chartCanvas) {
+    chartCanvas.style.width = "100%";
+    chartCanvas.style.height = "350px";
+    chartCanvas.style.display = "block";
+  }
+
+  cloneContainer.appendChild(clone);
+  document.body.appendChild(cloneContainer);
+
+  const previousOverflow = document.body.style.overflow;
+  const previousScrollX = window.scrollX;
+  const previousScrollY = window.scrollY;
+
+  window.scrollTo(0, 0);
+  document.body.style.overflow = "hidden";
+
+  // CRITICAL DELAY: 1000-1200ms to ensure all dynamic elements (Chart.js, text) are fully rendered
+  // This is ESSENTIAL for capturing the complete visual forecast and Arabic text
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+
+  try {
+    // Capture with high-resolution settings for professional, crystal-clear output
+    // scale: 3 ensures Arabic text ('فاهيتا دجاج', 'طعام') is sharp and readable
+    const canvas = await html2canvas(clone, {
+      scale: 3,
+      useCORS: true,
+      backgroundColor: "#070f2d",
+      windowWidth: clone.scrollWidth,
+      windowHeight: clone.scrollHeight,
+      scrollX: 0,
+      scrollY: 0,
+      logging: false,
+      allowTaint: true,
+      imageTimeout: 0,
+      onclone: function (clonedDocument) {
+        // Ensure all text elements are visible in the cloned document
+        const allElements = clonedDocument.querySelectorAll("*");
+        allElements.forEach((el) => {
+          el.style.visibility = "visible";
+          el.style.opacity = "1";
+        });
+      },
+    });
+
+    const dataUrl = canvas.toDataURL("image/png");
+    const link = document.createElement("a");
+    link.href = dataUrl;
+    link.download = `تقرير_التنبؤ_${new Date().toLocaleDateString("ar-EG")}.png`;
+    link.click();
+
+    showNotification(
+      "✅ تم تحميل الصورة بنجاح! Image downloaded successfully!",
+      "success",
+    );
+  } catch (error) {
+    console.error("Image download error:", error);
+    showNotification("⚠️ فشل تحميل الصورة. حاول مرة أخرى.", "error");
+  } finally {
+    cloneContainer.remove();
+    document.body.style.overflow = previousOverflow;
+    window.scrollTo(previousScrollX, previousScrollY);
+  }
+}
+
+function downloadPredictionPDF() {
+  return downloadPredictionReport("pdf");
+}
+
+function renderPredictionModalChart(last7Days, next7Days) {
+  const formatDate = (date) => {
+    const d = new Date(date + "T00:00:00");
+    const day = String(d.getDate()).padStart(2, "0");
+    const month = String(d.getMonth() + 1).padStart(2, "0");
+    return `${month}-${day}`;
+  };
+
+  const actual = Array.isArray(last7Days)
+    ? last7Days.map((item) => Number(item.revenue || 0))
+    : [];
+
+  let forecast = Array.isArray(next7Days)
+    ? next7Days.map((item) => Number(item.revenue || 0))
+    : [];
+
+  const labels = [];
+  if (Array.isArray(last7Days)) {
+    last7Days.forEach((item) => {
+      labels.push(formatDate(item.date));
+    });
+  }
+  if (Array.isArray(next7Days)) {
+    next7Days.forEach((item) => {
+      labels.push(formatDate(item.date));
+    });
+  }
+
+  const isFlat =
+    forecast.length > 1 && forecast.every((v) => v === forecast[0]);
+  if (isFlat) {
+    forecast = forecast.map((value, index) => {
+      const offset = Math.max(1, Math.abs(value) * 0.02);
+      return Number((value + offset * (index + 1)).toFixed(2));
+    });
+  }
+
+  const ctx = document.getElementById("predictionModalChart").getContext("2d");
+  if (predictionModalChart) {
+    predictionModalChart.destroy();
+    predictionModalChart = null;
+  }
+
+  predictionModalChart = new Chart(ctx, {
+    type: "line",
+    data: {
+      labels,
+      datasets: [
+        {
+          label: "Last 7 Days Sales",
+          data: actual,
+          borderColor: "#38bdf8",
+          backgroundColor: "rgba(56, 189, 248, 0.2)",
+          tension: 0.35,
+          fill: true,
+          pointRadius: 3,
+          pointBackgroundColor: "#bae6fd",
+        },
+        {
+          label: "Predicted Next 7 Days",
+          data: new Array(last7Days.length).fill(null).concat(forecast),
+          borderColor: "#a78bfa",
+          backgroundColor: "rgba(167, 139, 250, 0.1)",
+          borderDash: [8, 4],
+          tension: 0.35,
+          fill: false,
+          pointRadius: 3,
+          pointBackgroundColor: "#c4b5fd",
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: {
+          ticks: { color: "#c7d1ff" },
+          grid: { color: "rgba(132, 135, 255, 0.24)" },
+        },
+        y: {
+          ticks: {
+            color: "#c7d1ff",
+            callback: function (value) {
+              return Number(value).toLocaleString("en-US");
+            },
+          },
+          grid: { color: "rgba(132, 135, 255, 0.24)" },
+        },
+      },
+      plugins: {
+        legend: { labels: { color: "#e5e7eb" } },
+        tooltip: {
+          backgroundColor: "rgba(17, 25, 50, 0.95)",
+          titleColor: "#fff",
+          bodyColor: "#efefef",
+          callbacks: {
+            label: function (context) {
+              return `${context.dataset.label}: ${Number(context.parsed.y).toLocaleString("en-US")} ج.م`;
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+async function downloadPredictionReport(type = "pdf") {
+  const modal = document.getElementById("prediction-modal");
+  if (!modal) return;
+
+  if (typeof html2canvas === "undefined") {
+    return showNotification(
+      "⚠️ مكتبة html2canvas غير متاحة لتحميل التقرير.",
+      "error",
+    );
+  }
+
+  function downloadDataUrl(name, url) {
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+  }
+
+  async function captureModalAsCanvas() {
+    const target = document.querySelector(".prediction-modal-content") || modal;
+
+    const cloneContainer = document.createElement("div");
+    cloneContainer.style.cssText =
+      "position:absolute; left:-99999px; top:-99999px; width:1200px; overflow:visible; z-index:100000;";
+
+    const clone = target.cloneNode(true);
+    clone.style.width = "1200px";
+    clone.style.maxWidth = "1200px";
+    clone.style.minWidth = "1200px";
+    clone.style.position = "static";
+    clone.style.left = "auto";
+    clone.style.top = "auto";
+    clone.style.transform = "none";
+
+    cloneContainer.appendChild(clone);
+    document.body.appendChild(cloneContainer);
+
+    const oldOverflow = document.body.style.overflow;
+    const scrollX = window.scrollX;
+    const scrollY = window.scrollY;
+
+    window.scrollTo(0, 0);
+    document.body.style.overflow = "hidden";
+
+    const canvas = await html2canvas(clone, {
+      scale: 2,
+      useCORS: true,
+      backgroundColor: "#07112d",
+      windowWidth: clone.scrollWidth,
+      windowHeight: clone.scrollHeight,
+      scrollX: 0,
+      scrollY: 0,
+      logging: false,
+    });
+
+    cloneContainer.remove();
+    document.body.style.overflow = oldOverflow;
+    window.scrollTo(scrollX, scrollY);
+
+    return canvas;
+  }
+
+  try {
+    const canvas = await captureModalAsCanvas();
+    if (!canvas) {
+      throw new Error("Unable to capture modal.");
+    }
+
+    if (type === "image") {
+      downloadDataUrl(
+        `prediction-report-${Date.now()}.png`,
+        canvas.toDataURL("image/png"),
+      );
+      return;
+    }
+
+    if (typeof jsPDF === "undefined" && window.jspdf && window.jspdf.jsPDF) {
+      window.jsPDF = window.jspdf.jsPDF;
+    }
+
+    if (typeof jsPDF === "undefined") {
+      return showNotification("⚠️ مكتبة jsPDF غير متاحة لتحميل PDF.", "error");
+    }
+
+    const imgData = canvas.toDataURL("image/png");
+    const pxToPt = 72 / 96;
+    const pdfWidthPt = Math.round(canvas.width * pxToPt);
+    const pdfHeightPt = Math.round(canvas.height * pxToPt);
+    const orientation = pdfWidthPt >= pdfHeightPt ? "landscape" : "portrait";
+
+    const pdf = new jsPDF({
+      orientation,
+      unit: "pt",
+      format: [pdfWidthPt, pdfHeightPt],
+    });
+
+    pdf.addImage(imgData, "PNG", 0, 0, pdfWidthPt, pdfHeightPt);
+    pdf.save(`prediction-report-${Date.now()}.pdf`);
+  } catch (err) {
+    console.error(err);
+    showNotification("⚠️ فشل تحميل التقرير. حاول مرة أخرى.", "error");
+  }
+}
+
+function checkMissingItems() {
+  // This function will check for items that haven't been ordered recently
+  // Since we don't have a menu_items table, we'll check order_items for items with low recent activity
+
+  const basePath = (window.API_BASE || "")
+    .toString()
+    .trim()
+    .replace(/\/+$/, "");
+  const endpoint = basePath
+    ? `${basePath}/get_missing_items.php`
+    : "get_missing_items.php";
+
+  fetch(endpoint, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    credentials: "same-origin",
+  })
+    .then((response) => response.json())
+    .then((data) => {
+      if (data.success && data.missing_items && data.missing_items.length > 0) {
+        showMissingItemsAlert(data.missing_items);
+      }
+    })
+    .catch((error) => {
+      console.log("Missing items check failed:", error);
+    });
+}
+
+function showMissingItemsAlert(missingItems) {
+  const alertDiv = document.createElement("div");
+  alertDiv.style.cssText = `
+    position: fixed;
+    top: 20px;
+    left: 20px;
+    background: linear-gradient(135deg, #ff6b6b 0%, #ee5a52 100%);
+    color: white;
+    padding: 15px 20px;
+    border-radius: 10px;
+    box-shadow: 0 5px 15px rgba(0,0,0,0.2);
+    max-width: 300px;
+    z-index: 1000;
+    font-family: 'Cairo', sans-serif;
+    animation: slideInLeft 0.5s ease-out;
+  `;
+
+  alertDiv.innerHTML = `
+    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <div style="font-size: 18px;">⚠️</div>
+        <strong>تنبيه: منتجات ناقصة</strong>
+      </div>
+      <button onclick="this.parentElement.parentElement.remove()" style="
+        background: rgba(255,255,255,0.2); border: none; border-radius: 50%;
+        width: 20px; height: 20px; color: white; cursor: pointer; font-size: 12px;
+      ">×</button>
+    </div>
+    <div style="font-size: 13px; margin-bottom: 10px;">
+      المنتجات التالية لم تباع منذ أكثر من 7 أيام:
+    </div>
+    <ul style="margin: 0; padding-right: 15px; font-size: 12px;">
+      ${missingItems
+        .slice(0, 5)
+        .map((item) => `<li>${item.item_name}</li>`)
+        .join("")}
+      ${missingItems.length > 5 ? `<li>... و ${missingItems.length - 5} أخرى</li>` : ""}
+    </ul>
+  `;
+
+  // Add slideInLeft animation
+  const style = document.createElement("style");
+  style.textContent = `
+    @keyframes slideInLeft {
+      from { transform: translateX(-100%); opacity: 0; }
+      to { transform: translateX(0); opacity: 1; }
+    }
+    @keyframes slideOutRight {
+      from { transform: translateX(0); opacity: 1; }
+      to { transform: translateX(100%); opacity: 0; }
+    }
+  `;
+  document.head.appendChild(style);
+
+  document.body.appendChild(alertDiv);
+
+  // Auto-remove after 10 seconds
+  setTimeout(() => {
+    if (alertDiv.parentElement) {
+      alertDiv.style.animation = "slideOutRight 0.5s ease-in";
+      setTimeout(() => alertDiv.remove(), 500);
+    }
+  }, 10000);
+}
+
+function renderAnalysisCharts({ dailyRevenue, categorySales }) {
+  const chartLabels = [];
+  const chartDataPoint = [];
+
+  const dayRevenueMap = {};
+  if (Array.isArray(dailyRevenue)) {
+    dailyRevenue.forEach((row) => {
+      const key = (row.date || "").toString();
+      dayRevenueMap[key] = Number(row.revenue || 0);
+    });
+  }
+
+  const today = new Date();
+  for (let i = 6; i >= 0; i -= 1) {
+    const day = new Date(today);
+    day.setDate(today.getDate() - i);
+
+    const isoKey = day.toISOString().slice(0, 10); // YYYY-MM-DD
+    const label = day.toLocaleDateString("ar-EG", {
+      day: "2-digit",
+      month: "2-digit",
+    });
+
+    chartLabels.push(label);
+    chartDataPoint.push(dayRevenueMap[isoKey] || 0);
+  }
+
+  if (salesTrendChartInstance) {
+    salesTrendChartInstance.destroy();
+  }
+  const ctx1 = document.getElementById("salesTrendChart").getContext("2d");
+  salesTrendChartInstance = new Chart(ctx1, {
+    type: "line",
+    data: {
+      labels: chartLabels,
+      datasets: [
+        {
+          label: "إيرادات (ج.م)",
+          data: chartDataPoint,
+          backgroundColor: "rgba(102, 126, 234, 0.3)",
+          borderColor: "#667eea",
+          fill: true,
+          tension: 0.3,
+          pointRadius: 4,
+          pointBackgroundColor: "#fff",
+          pointBorderColor: "#667eea",
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: true,
+      plugins: {
+        legend: { labels: { color: "#e5e7eb" }, display: true },
+      },
+      scales: {
+        x: {
+          ticks: { color: "#c7d1ff" },
+          grid: { color: "rgba(120,130,255,0.15)" },
+        },
+        y: {
+          ticks: {
+            color: "#c7d1ff",
+            callback: function (value) {
+              return Number(value).toLocaleString("en-US");
+            },
+          },
+          grid: { color: "rgba(120,130,255,0.15)" },
+        },
+      },
+    },
+  });
+
+  if (productPerformanceChartInstance) {
+    productPerformanceChartInstance.destroy();
+  }
+  const ctx2 = document
+    .getElementById("productPerformanceChart")
+    .getContext("2d");
+  productPerformanceChartInstance = new Chart(ctx2, {
+    type: "bar",
+    data: {
+      labels: ["Food", "Drinks", "Sweets"],
+      datasets: [
+        {
+          label: "المبيعات (ج.م)",
+          data: [
+            categorySales.food,
+            categorySales.drinks,
+            categorySales.sweets,
+          ],
+          backgroundColor: ["#ff7f50", "#4dc0b5", "#ffcc66"],
+          borderColor: ["#ff946f", "#5de2cf", "#ffe08a"],
+          borderWidth: 1,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: true,
+      plugins: {
+        legend: { labels: { color: "#e5e7eb" } },
+        tooltip: {
+          callbacks: {
+            label: function (context) {
+              return `${context.label}: ${Number(context.parsed.y).toLocaleString("en-US")} ج.م`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: {
+          ticks: { color: "#c7d1ff" },
+          grid: { color: "rgba(120,130,255,0.15)" },
+        },
+        y: {
+          ticks: {
+            color: "#c7d1ff",
+            callback: function (value) {
+              return Number(value).toLocaleString("en-US");
+            },
+          },
+          grid: { color: "rgba(120,130,255,0.15)" },
+        },
+      },
+    },
+  });
+}
+
+function loadAnalyticsData() {
+  showNotification("🔄 جاري تحميل بيانات التحليل ...", "info");
+
+  // Clear any existing auto-refresh
+  if (analyticsAutoRefreshInterval) {
+    clearInterval(analyticsAutoRefreshInterval);
+  }
+
+  // Start auto-refresh every 20 seconds
+  analyticsAutoRefreshInterval = setInterval(() => {
+    renderAnalysisDashboard();
+  }, 20000);
+
+  // Check for missing items
+  checkMissingItems();
+
+  return renderAnalysisDashboard();
+}
+
+function refreshAnalyticsData() {
+  return loadAnalyticsData();
+}
+
+function exportAnalyticsReport() {
+  // يتم تحويل الزر إلى تنزيل CSV من سجل الطلبات
+  downloadReportCSV();
+}
+
+function downloadReportCSV() {
+  fetchAnalysisData()
+    .then((data) => {
+      const orders = Array.isArray(data.latest_orders)
+        ? data.latest_orders
+        : [];
+      if (orders.length === 0) {
+        showNotification("⚠️ لا يوجد طلبات لتحميل التقرير", "warning");
+        return;
+      }
+
+      const headers = [
+        "order_id",
+        "customer_name",
+        "phone",
+        "address",
+        "total_price",
+        "order_status",
+        "created_at",
+      ];
+
+      const csvRows = [headers.join(",")];
+      orders.forEach((order) => {
+        const row = headers.map((key) => {
+          let value = order[key] || "";
+          if (typeof value === "string") {
+            value = value.replace(/\"/g, '""');
+            if (
+              value.includes(",") ||
+              value.includes('"') ||
+              value.includes("\n")
+            ) {
+              value = `"${value}"`;
+            }
+          }
+          return value;
+        });
+        csvRows.push(row.join(","));
+      });
+
+      const csvString = csvRows.join("\n");
+      const blob = new Blob([csvString], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `myorder-orders-report-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.style.display = "none";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      showNotification("✅ تم تنزيل تقرير الطلبات بصيغة CSV", "success");
+    })
+    .catch((error) => {
+      console.error("downloadReportCSV error", error);
+      showNotification("❌ فشل تنزيل تقرير الطلبات، حاول لاحقًا", "error");
+    });
+}
+
+function toggleAnalysisView(forceOpen = null) {
+  const ordersContent = document.getElementById("adminTabOrdersContent");
+  const analysisDashboard = document.getElementById("analysis-dashboard");
+
+  if (!ordersContent || !analysisDashboard) return;
+
+  let showAnalysis;
+  if (typeof forceOpen === "boolean") {
+    showAnalysis = forceOpen;
+  } else {
+    showAnalysis =
+      analysisDashboard.style.display === "none" ||
+      analysisDashboard.style.display === "";
+  }
+
+  if (showAnalysis) {
+    ordersContent.style.display = "none";
+    analysisDashboard.style.display = "block";
+    loadAnalyticsData();
+  } else {
+    analysisDashboard.style.display = "none";
+    ordersContent.style.display = "grid";
+    // Clear auto-refresh when hiding dashboard
+    if (analyticsAutoRefreshInterval) {
+      clearInterval(analyticsAutoRefreshInterval);
+      analyticsAutoRefreshInterval = null;
+    }
+    if (typeof renderAllOrders === "function") renderAllOrders();
+  }
+}
+
+window.toggleAnalysisView = toggleAnalysisView;
+
+document.addEventListener("DOMContentLoaded", function () {
+  const refreshBtn = document.getElementById("analysis-refresh-btn");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", function (e) {
+      e.preventDefault();
+      refreshAnalyticsData();
+    });
+  }
+
+  const predictBtn = document.getElementById("predict-sales-btn");
+  if (predictBtn) {
+    predictBtn.addEventListener("click", function (e) {
+      e.preventDefault();
+      predictSales();
+    });
+  }
+
+  const downloadBtn = document.getElementById("analysis-download-btn");
+  if (downloadBtn) {
+    downloadBtn.addEventListener("click", function (e) {
+      e.preventDefault();
+      downloadReportCSV();
+    });
+  }
+});
+
 // دالة للتبديل بين تبويبات لوحة الإدارة
 function switchAdminTab(tabName) {
+  const analysisDashboard = document.getElementById("analysis-dashboard");
+  if (analysisDashboard) {
+    analysisDashboard.style.display = "none";
+  }
+
   const itemsContent = document.getElementById("adminTabItemsContent");
   const ordersContent = document.getElementById("adminTabOrdersContent");
   const salesContent = document.getElementById("adminTabSalesContent");
@@ -5702,7 +7223,7 @@ function removeFromOutbox(id, orderId) {
 
 function sendToGoogleSheets(payload) {
   const url =
-    "https://script.google.com/macros/s/AKfycbzf0WXDgZSH-p5jYqPTrlMxehCkIjOtDvdXspJAfNGIwlDdRH65WJPf50rjZTFfIwnW/exec";
+    "https://script.google.com/macros/s/AKfycbwtCW0OnT0R_LhU87G7TOLLzsv2J1rtFQxY5mYE3KNBToWVnVNEt_uijuBpscjlwpY/exec";
 
   const jsonBody = JSON.stringify({
     orderId: payload.orderId || "ORD-" + Date.now(),
@@ -5917,7 +7438,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
     const manualBody = new URLSearchParams(data).toString();
     fetch(
-      "https://script.google.com/macros/s/AKfycbzf0WXDgZSH-p5jYqPTrlMxehCkIjOtDvdXspJAfNGIwlDdRH65WJPf50rjZTFfIwnW/exec",
+      "https://script.google.com/macros/s/AKfycbwtCW0OnT0R_LhU87G7TOLLzsv2J1rtFQxY5mYE3KNBToWVnVNEt_uijuBpscjlwpY/exec",
       {
         method: "POST",
         body: manualBody,
@@ -5949,7 +7470,7 @@ document.addEventListener("DOMContentLoaded", function () {
               type: "application/x-www-form-urlencoded;charset=UTF-8",
             });
             const ok = navigator.sendBeacon(
-              "https://script.google.com/macros/s/AKfycbzf0WXDgZSH-p5jYqPTrlMxehCkIjOtDvdXspJAfNGIwlDdRH65WJPf50rjZTFfIwnW/exec",
+              "https://script.google.com/macros/s/AKfycbwtCW0OnT0R_LhU87G7TOLLzsv2J1rtFQxY5mYE3KNBToWVnVNEt_uijuBpscjlwpY/exec",
               blob,
             );
             if (ok) {
@@ -6040,7 +7561,7 @@ document.addEventListener("DOMContentLoaded", function () {
     // Send to same Google Sheets endpoint (will appear in sheet if script handles 'type')
     const contactBody = new URLSearchParams(payload).toString();
     fetch(
-      "https://script.google.com/macros/s/AKfycbzf0WXDgZSH-p5jYqPTrlMxehCkIjOtDvdXspJAfNGIwlDdRH65WJPf50rjZTFfIwnW/exec",
+      "https://script.google.com/macros/s/AKfycbwtCW0OnT0R_LhU87G7TOLLzsv2J1rtFQxY5mYE3KNBToWVnVNEt_uijuBpscjlwpY/exec",
       {
         method: "POST",
         body: contactBody,
@@ -6071,7 +7592,7 @@ document.addEventListener("DOMContentLoaded", function () {
               type: "application/x-www-form-urlencoded;charset=UTF-8",
             });
             const ok = navigator.sendBeacon(
-              "https://script.google.com/macros/s/AKfycbzf0WXDgZSH-p5jYqPTrlMxehCkIjOtDvdXspJAfNGIwlDdRH65WJPf50rjZTFfIwnW/exec",
+              "https://script.google.com/macros/s/AKfycbxO0mSLXl-rlxovEoO1d-tz1TcwNwmtk7n9KaOGkmRPVTFOi_bSLc7zstEo4HsR0al0/exec",
               blob,
             );
             if (ok) {

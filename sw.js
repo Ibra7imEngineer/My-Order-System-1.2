@@ -38,12 +38,30 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(STATIC_CACHE)
-      .then((cache) => {
-        console.log("[SW] Caching static assets");
-        return cache.addAll(STATIC_ASSETS);
-      })
-      .then(() => {
-        console.log("[SW] Static assets cached");
+      .then(async (cache) => {
+        console.log("[SW] Caching static assets (safe mode)");
+        const failedAssets = [];
+
+        for (const url of STATIC_ASSETS) {
+          try {
+            const response = await fetch(url, { cache: "no-store" });
+            if (!response.ok) {
+              throw new Error(
+                `Asset fetch failed: ${response.status} ${response.statusText}`,
+              );
+            }
+            await cache.put(url, response.clone());
+          } catch (err) {
+            failedAssets.push({ url, error: err.message || String(err) });
+            console.warn(`[SW] Failed to cache ${url}:`, err);
+          }
+        }
+
+        if (failedAssets.length > 0) {
+          console.warn("[SW] Some assets were not cached:", failedAssets);
+        }
+
+        console.log("[SW] Static assets caching completed");
         return self.skipWaiting();
       })
       .catch((err) => {
@@ -218,8 +236,18 @@ async function staleWhileRevalidate(request, cacheName) {
   const fetchPromise = fetch(request)
     .then((networkResponse) => {
       if (networkResponse && networkResponse.ok) {
-        const cache = caches.open(cacheName);
-        cache.then((c) => c.put(request, networkResponse.clone()));
+        try {
+          // Clone immediately, original is returned as response to caller.
+          const responseForCache = networkResponse.clone();
+          caches
+            .open(cacheName)
+            .then((cache) => cache.put(request, responseForCache))
+            .catch((err) => {
+              console.warn("[SW] Failed to cache response:", err);
+            });
+        } catch (err) {
+          console.warn("[SW] Failed to clone response:", err);
+        }
       }
       return networkResponse;
     })

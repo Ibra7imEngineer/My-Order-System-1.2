@@ -43,8 +43,8 @@
     <meta property="og:image" content="https://images.unsplash.com/photo-1504674900152-b8b3e3640da7?w=1200&h=630">
     <meta property="og:url" content="https://your-github-username.github.io/your-repo/">
     
-    <!-- Security Headers (CSP) - allow service worker, Firebase and Google hosts -->
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self' https:; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://www.gstatic.com https://www.googleapis.com https://www.gstatic.com/firebasejs/ https://apis.google.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; img-src 'self' data: https: blob:; font-src 'self' https: data:; worker-src 'self' blob:; manifest-src 'self'; connect-src 'self' https: wss: wss://my-order-c6010-default-rtdb.firebaseio.com https://my-order-c6010-default-rtdb.firebaseio.com wss://*.firebaseio.com; frame-src 'self' https:;">
+    <!-- Security Headers (CSP) - allow service worker, Firebase, Google fonts and hosts -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' https:; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://www.gstatic.com https://www.googleapis.com https://www.gstatic.com/firebasejs/ https://apis.google.com; style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://fonts.googleapis.com; img-src 'self' data: https: blob:; font-src 'self' https: data: https://fonts.gstatic.com; worker-src 'self' blob:; manifest-src 'self'; connect-src 'self' https: wss: wss://my-order-c6010-default-rtdb.firebaseio.com https://my-order-c6010-default-rtdb.firebaseio.com wss://*.firebaseio.com; frame-src 'self' https:;">
     <meta http-equiv="X-Content-Type-Options" content="nosniff">
     <meta http-equiv="X-XSS-Protection" content="1; mode=block">
     <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -65,7 +65,10 @@
     <!-- Preconnect to external resources -->
     <link rel="preconnect" href="https://cdnjs.cloudflare.com">
     <link rel="preconnect" href="https://images.unsplash.com">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="dns-prefetch" href="https://www.gstatic.com">
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;600;700;800;900&family=Tajawal:wght@300;400;500;700;800;900&display=swap" rel="stylesheet">
     
     <!-- Manifest for PWA -->
     <link rel="manifest" href="manifest.json">
@@ -112,6 +115,31 @@
         
         /* Button enhancements */
         button { letter-spacing: 0.3px; }
+
+        /* Live indicator styles */
+        .live-indicator {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            margin-right: 12px;
+            font-size: 12px;
+            font-weight: 600;
+            color: #27ae61;
+        }
+        .live-dot {
+            width: 8px;
+            height: 8px;
+            background: #27ae61;
+            border-radius: 50%;
+            animation: pulse-live 2s infinite;
+        }
+        @keyframes pulse-live {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.6; transform: scale(1.2); }
+        }
+        .live-text {
+            color: #27ae61;
+        }
     </style>
 </head>
 <body>
@@ -121,6 +149,10 @@
                 <div class="logo" data-action="navigate" data-target="home-page">
                     <i class="fa-solid fa-utensils"></i>
                     <span>My Order</span>
+                    <div id="live-indicator" class="live-indicator" title="النظام نشط ولديه اتصال مباشر بقاعدة البيانات">
+                        <span class="live-dot"></span>
+                        <span class="live-text">مباشر</span>
+                    </div>
                 </div>
             </div>
             
@@ -1076,6 +1108,9 @@
                     <button id="adminTabSales" onclick="switchAdminTab('sales')" style="background: transparent; color: #6B7280; border: none; padding: 14px 28px; border-radius: 0; cursor: pointer; font-weight: 800; font-size: 15px; transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); letter-spacing: 0.3px;" onmouseover="this.style.color='#1F2937'; this.style.background='rgba(0,0,0,0.02)'" onmouseout="this.style.color='#6B7280'; this.style.background='transparent'">📊 سجل المبيعات</button>
                     <button id="adminTabCustomers" onclick="switchAdminTab('customers')" style="background: transparent; color: #6B7280; border: none; padding: 14px 28px; border-radius: 0; cursor: pointer; font-weight: 800; font-size: 15px; transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); letter-spacing: 0.3px;" onmouseover="this.style.color='#1F2937'; this.style.background='rgba(0,0,0,0.02)'" onmouseout="this.style.color='#6B7280'; this.style.background='transparent'">👥 إدارة العملاء</button>
                     <button id="adminTabActivities" onclick="switchAdminTab('activities')" style="background: transparent; color: #6B7280; border: none; padding: 14px 28px; border-radius: 0; cursor: pointer; font-weight: 800; font-size: 15px; transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); letter-spacing: 0.3px;" onmouseover="this.style.color='#1F2937'; this.style.background='rgba(0,0,0,0.02)'" onmouseout="this.style.color='#6B7280'; this.style.background='transparent'">📊 سجل الأنشطة</button> -->
+                    <button id="adminTabAnalysis" onclick="toggleAnalysisView()" style="padding: 14px 28px; background: linear-gradient(135deg, #667EEA, #764BA2); color: white; border: none; border-radius: 8px; cursor: pointer; font-weight: 800; font-size: 15px; transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); box-shadow: 0 4px 15px rgba(102, 126, 234, 0.3); letter-spacing: 0.3px;" onmouseover="this.style.transform='translateY(-2px)'; this.style.boxShadow='0 6px 25px rgba(102, 126, 234, 0.5)'" onmouseout="this.style.transform='translateY(0)'; this.style.boxShadow='0 4px 15px rgba(102, 126, 234, 0.3)'">
+                        <i class="fas fa-chart-line" style="margin-left: 8px;"></i> تحليل البيانات الذكي
+                    </button>
                 </div>                Items Management Tab
                 <div id="adminTabItemsContent" style="display: block;">
                     <!-- Add Item Form Card -->
@@ -1165,6 +1200,189 @@
                 <div id="adminTabActivitiesContent" style="display: none;">
                     <div id="adminActivitiesContainer" style="max-height: 1400px; overflow-y: auto;"></div>
                 </div>
+
+                <!-- Smart Data Analysis Section -->
+                <div id="analysis-dashboard" style="display: none;">
+                    <style>
+                        .analysis-container { animation: fadeIn 0.4s ease-in; font-family: 'Cairo', 'Tajawal', sans-serif; position: relative; }
+                        .analysis-container::before {
+                            content: '\f013 \f002 \f201 \f2db';
+                            position: absolute;
+                            top: 0;
+                            left: 0;
+                            width: 100%;
+                            height: 100%;
+                            font-family: 'Font Awesome 6 Free';
+                            font-weight: 900;
+                            color: rgba(255, 255, 255, 0.04);
+                            display: flex;
+                            align-items: center;
+                            justify-content: center;
+                            font-size: 110px;
+                            line-height: 1;
+                            pointer-events: none;
+                            white-space: pre-wrap;
+                            text-align: center;
+                            z-index: 0;
+                        }
+                        .analysis-container > * { position: relative; z-index: 1; }
+
+                        .chart-card { animation: slideInUp 0.5s ease-out; }
+                        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+                        @keyframes slideInDown { from { opacity: 0; transform: translateY(-20px); } to { opacity: 1; transform: translateY(0); } }
+                        @keyframes slideInUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+
+                        .dark-mode-bg {
+                            background: linear-gradient(135deg, #121212 0%, #1e1e1e 100%);
+                            color: #ffffff;
+                        }
+
+                        .analysis-metric-card {
+                            background: linear-gradient(135deg, rgba(40, 42, 54, 0.85), rgba(27, 29, 43, 0.85));
+                            border: 1px solid rgba(120, 130, 255, 0.4);
+                            border-radius: 14px;
+                            padding: 20px;
+                            margin: 0;
+                            color: #f4f7ff;
+                            transition: all 0.3s ease;
+                        }
+
+                        .analysis-metric-card:hover {
+                            transform: translateY(-3px);
+                            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+                        }
+
+                        .metric-value {
+                            font-size: 32px;
+                            font-weight: 900;
+                            color: #7c99ff;
+                            margin: 10px 0 0 0;
+                        }
+
+                        .metric-label {
+                            font-size: 14px;
+                            color: #c7d1ff;
+                            font-weight: 600;
+                            letter-spacing: 0.6px;
+                        }
+
+                        .dashboard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 18px; }
+
+                        .analysis-container { max-height: calc(100vh - 110px); overflow-y: auto; }
+                        .chart-card { background: rgba(20, 23, 35, 0.92); border: 1px solid rgba(89, 104, 255, 0.35); border-radius: 14px; padding: 20px; max-height: 430px; overflow: hidden; }
+                        .chart-card canvas { width: 100% !important; height: 340px !important; }
+
+                        .chart-title { color: #f9fbff; margin-bottom: 14px; font-size: 16px; font-weight: 800; }
+
+                        .analysis-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
+
+                        .analysis-actions button { flex: 1 1 minmax(150px, auto); }
+
+                        @media (max-width: 760px) {
+                            .analysis-header { padding: 24px; }
+                            .analysis-actions { flex-direction: column; }
+                            .chart-card { padding: 16px; }
+                        }
+
+                        /* Recent orders table styling */
+                        #recent-orders-table {
+                            border-collapse: collapse;
+                            width: 100%;
+                            margin-top: 10px;
+                        }
+                        #recent-orders-table th, #recent-orders-table td {
+                            padding: 12px;
+                            text-align: right;
+                            border-bottom: 1px solid rgba(120, 130, 255, 0.2);
+                        }
+                        #recent-orders-table th {
+                            background: rgba(120, 130, 255, 0.1);
+                            font-weight: 600;
+                            color: #c7d1ff;
+                        }
+                        #recent-orders-table tbody tr:hover {
+                            background: rgba(120, 130, 255, 0.1);
+                            transition: background 0.3s ease;
+                        }
+                        #recent-orders-table tbody tr:last-child td {
+                            border-bottom: none;
+                        }
+                    </style>
+
+                    <div class="analysis-container dark-mode-bg" style="padding: 24px; border-radius: 20px;">
+                        <div class="analysis-header" style="padding: 28px; margin-bottom: 30px; position: relative; border: 1px solid rgba(255, 255, 255, 0.08);">
+                            <h1 style="font-size: 30px; font-weight: 900; margin: 0 0 10px 0;">📊 لوحة تحليل البيانات</h1>
+                            <p style="margin: 0; color: #b0b6d8;">لوحة تحليل ذكية بالألوان الداكنة تعرض مؤشرات الأداء الرئيسية والمخططات والتوجهات.</p>
+                            <button onclick="toggleAnalysisView(false)" style="margin-top: 14px; background: rgba(199, 62, 80, 0.9); color: white; border: none; padding: 10px 14px; border-radius: 10px; cursor: pointer; font-weight: 700;">← العودة للطلبات</button>
+                        </div>
+
+                        <div class="dashboard-grid" style="margin-bottom: 26px;">
+                            <div class="analysis-metric-card">
+                                <div class="metric-label">💰 إجمالي المبيعات (Total Revenue)</div>
+                                <div class="metric-value" id="analysis-total-revenue">0 ج.م</div>
+                            </div>
+
+                            <div class="analysis-metric-card">
+                                <div class="metric-label">📦 عدد الطلبات (Total Orders)</div>
+                                <div class="metric-value" id="analysis-total-orders">0</div>
+                            </div>
+
+                            <div class="analysis-metric-card">
+                                <div class="metric-label">🍔 الأكثر مبيعاً (Most Popular Item)</div>
+                                <div class="metric-value" id="analysis-most-popular-item">-</div>
+                            </div>
+
+                            <div class="analysis-metric-card">
+                                <div class="metric-label">⏱️ وقت الذروة (Peak Ordering Time)</div>
+                                <div class="metric-value" id="analysis-peak-time">-</div>
+                            </div>
+                        </div>
+
+                        <div class="dashboard-grid" style="margin-bottom: 26px; grid-template-columns: repeat(auto-fit,minmax(320px,1fr));">
+                            <div class="chart-card">
+                                <div class="chart-title">📈 Sales Trend (آخر 7 أيام)</div>
+                                <canvas id="salesTrendChart"></canvas>
+                            </div>
+                            <div class="chart-card">
+                                <div class="chart-title">📊 Product Performance (Food / Drinks / Sweets)</div>
+                                <canvas id="productPerformanceChart"></canvas>
+                            </div>
+                        </div>
+
+                        <!-- Recent Orders Table -->
+                        <div class="chart-card" style="margin-bottom: 26px; max-height: none; overflow: visible;">
+                            <div class="chart-title">📋 الطلبات الأخيرة (Recent Orders)</div>
+                            <div style="overflow-x: auto;">
+                                <table id="recent-orders-table">
+                                    <thead>
+                                        <tr>
+                                            <th>العميل</th>
+                                            <th>الهاتف</th>
+                                            <th>المنتجات</th>
+                                            <th>المبلغ</th>
+                                            <th>التاريخ</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="recent-orders-body">
+                                        <tr>
+                                            <td colspan="4" style="padding: 40px; text-align: center; color: #999;">جاري تحميل البيانات...</td>
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <div id="analysis-details" style="color: #d8dffe; font-size: 13px; line-height: 1.5;">
+                            <p>مصدر البيانات: قاعدة بيانات MySQL - يتم التحديث تلقائياً كل 20 ثانية.</p>
+                        </div>
+
+                        <div class="analysis-actions">
+                            <button id="predict-sales-btn" type="button" style="background: linear-gradient(135deg, #ff6b6b, #ee5a52); color: #fff; border: none; border-radius: 10px; padding: 12px; font-weight: 700;">🔮 توقع مبيعات الأسبوع القادم</button>
+                            <button id="analysis-refresh-btn" type="button" style="background: linear-gradient(135deg, #5473ff, #74a9ff); color: #fff; border: none; border-radius: 10px; padding: 12px; font-weight: 700;">🔄 تحديث البيانات</button>
+                            <button id="analysis-download-btn" type="button" style="background: linear-gradient(135deg, #27ae61, #2ecc71); color: #fff; border: none; border-radius: 10px; padding: 12px; font-weight: 700;">📥 تحميل التقرير</button>
+                        </div>
+                    </div>
+                </div>
             </div>
         </section>
     <footer style="background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%); color: white; padding: 40px 20px; margin-top: 60px; border-top: 2px solid rgba(255, 107, 53, 0.3);">
@@ -1238,7 +1456,10 @@
 
     <!-- Scripts with defer for better performance -->
     <!-- Firebase config is optional for basic functionality -->
-    <script type="module" defer src="firebase-config.js"></script>
+    <script type="module" defer src="firebase-config.js" onerror="console.warn('firebase-config.js not found; proceeding without it.')"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script defer src="script.js"></script>
     <script defer src="db-seed.js"></script>
     
